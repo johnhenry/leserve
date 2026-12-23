@@ -265,7 +265,8 @@ await buffer(request);                  // ArrayBuffer
 
 `json()`, `text()` and `buffer()` accept a `limit` option in bytes and reject
 with `{ status: 413 }` when it is exceeded (`limit: 0` allows only an empty
-body). `form()` has no limit. Invalid JSON rejects with a `SyntaxError` carrying
+body). Where a request has no `body` stream to count (older Firefox), the body is
+buffered whole and measured afterwards. `form()` has no limit. Invalid JSON rejects with a `SyntaxError` carrying
 `status: 400`. `serve()` answers with the `status` of an error that escapes your
 handler.
 
@@ -411,7 +412,10 @@ On NixOS the nixpkgs attribute is `openssl`.
   `{ status: 413 }` as soon as the configured size is exceeded, rather than
   buffering the full body first and checking afterward (which would defeat
   the point of a limit against a large payload). A limit applies only when you
-  pass one, and `form()` does not take one.
+  pass one, and `form()` does not take one. The early stop needs
+  `request.body`: in a runtime without it (Firefox 159, for one), a body over the limit is
+  still answered with 413, but only after it has been buffered, unless its
+  `Content-Length` already says it is too large.
 - **A single malformed request cannot crash the process.** Building the Web
   `Request` from a raw `IncomingMessage` (`lib/node-request.mjs`) is wrapped
   so a request-target Node's own HTTP parser lets through but `new URL()`
