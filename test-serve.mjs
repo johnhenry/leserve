@@ -844,7 +844,7 @@ describe("body limits and bad input", async () => {
     assert.equal(await text(post(""), { limit: 0 }), "");
   });
 
-  // Firefox has no `Request.prototype.body`, so `request.body` is undefined
+  // Older Firefox (159) has no `Request.prototype.body`, so `request.body` is undefined
   // there even when the request carries a body.
   const postWithoutStream = (body) =>
     Object.defineProperty(post(body), "body", { value: undefined });

@@ -53,9 +53,9 @@ const readUnstreamed = async (request, limit) => {
  * the running total, and cancels the reader the moment the limit is
  * exceeded so the rest of the body is never received or held in memory.
  *
- * A request with no `body` stream is not necessarily empty: Firefox has no
- * `Request.prototype.body`, so `request.body` is `undefined` there even when
- * a body was sent. Those requests go through `readUnstreamed()`.
+ * A request with no `body` stream is not necessarily empty: older Firefox (159, for
+ * one; 162 has it) has no `Request.prototype.body`, so `request.body` is
+ * `undefined` there even when a body was sent. Those requests go through `readUnstreamed()`.
  *
  * @private
  * @param {Request} request

@@ -40,7 +40,7 @@ Changes are in PR [#12](https://github.com/johnhenry/leserve/pull/12).
   printing a stack trace for usage errors.
 - `basicAuth` and `bearerAuth` match the scheme name case-insensitively.
 - `json()`, `text()` and `buffer()` with a `limit` no longer read a request that
-  has no `body` stream as empty. Firefox has no `Request.prototype.body`, so a
+  has no `body` stream as empty. Older Firefox (159, for one) has no `Request.prototype.body`, so a
   JSON body there was parsed as an empty string. Such a body is now read with
   `arrayBuffer()` and measured against the limit
   ([#13](https://github.com/johnhenry/leserve/issues/13)).
