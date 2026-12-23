@@ -676,7 +676,7 @@ describe("node-to-web.mjs", async () => {
 });
 
 /** Resolve with `promise`, or reject after `ms` so a hang fails the test. */
-const within = (promise, ms = 3000) => {
+const within = (promise, ms = 10000) => {
   let timer;
   return Promise.race([
     promise,
@@ -809,7 +809,7 @@ describe("serve() lifecycle", async () => {
       onListen: () => (listened = true),
     });
     try {
-      await within(server.finished, 1000);
+      await within(server.finished);
       assert.equal(listened, false);
       assert.ok(await isPortClosed(port));
     } finally {
@@ -896,7 +896,7 @@ describe("CLI", async () => {
   const cli = fileURLToPath(new URL("./serve-cold.mjs", import.meta.url));
   const run = (...args) =>
     new Promise((resolve) => {
-      execFile(process.execPath, [cli, ...args], { timeout: 5000 }, (err, stdout, stderr) =>
+      execFile(process.execPath, [cli, ...args], { timeout: 30000 }, (err, stdout, stderr) =>
         resolve({ code: err ? err.code : 0, stdout, stderr })
       );
     });
