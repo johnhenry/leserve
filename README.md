@@ -35,6 +35,7 @@ LeServe works great with [`@johnhenry/servable`](https://github.com/johnhenry/se
   - [`compose(...fns)`](#composefns)
 - [Test Harness](#test-harness)
 - [Exports](#exports)
+- [Development](#development)
 - [Security model](#security-model)
 - [Family](#family)
 - [License](#license)
@@ -378,6 +379,23 @@ arrays and `ReadableStream` bodies are passed to `new Request()` unchanged.
 | `@johnhenry/leserve/node-request` | `toWebRequest(req, options?)` — converts a raw Node `IncomingMessage` into a Web `Request`, the same conversion `serve()` itself uses |
 | `@johnhenry/leserve/node-to-web` | `toWebResponse(nodeRes, body?)` — converts a Node client-response `IncomingMessage` (the `res` from `http.request()`/`https.request()`) into a Web `Response`; the mirror image of `node-request`'s conversion, for code that talks to *other* servers via Node's client APIs (e.g. a proxy) and wants to re-express what comes back as a `Response` |
 | `@johnhenry/leserve/trailers` | `setTrailers(response, trailers)`, `getTrailers(response)` — HTTP trailers, which aren't part of the Fetch `Response` model; `serve()` sends them via `res.addTrailers()` after the body finishes |
+
+## Development
+
+```bash
+npm ci
+npm test
+```
+
+Requirements:
+
+- **Node.js 26 or later, and npm.**
+- **`openssl`**, required by `npm test`. The test `request.url uses https: on an
+  HTTPS server` in `test-serve.mjs` makes a self-signed certificate with it,
+  and fails with `spawnSync openssl ENOENT` when it is missing. CI runs on
+  `ubuntu-latest`, which has it.
+
+On NixOS the nixpkgs attribute is `openssl`.
 
 ## Security model
 
