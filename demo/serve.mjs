@@ -1,7 +1,6 @@
 import serve from "../serve.mjs";
-import theresWaldo from "theres-waldo";
 import { join } from "path";
-const { dir } = theresWaldo(import.meta.url);
+const dir = import.meta.dirname;
 const HANDLER_LOCATION = "./_serve.mjs";
 const EXPORT = "default";
 const PORT = 8080;

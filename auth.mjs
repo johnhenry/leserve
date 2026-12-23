@@ -29,7 +29,7 @@ const unauthorized = (message = "Unauthorized", scheme = "Bearer") => {
  */
 export const basicAuth = (validate) => (handler) => async (request, ctx) => {
   const auth = request.headers.get("authorization");
-  if (!auth || !auth.startsWith("Basic ")) {
+  if (!auth || !/^basic /i.test(auth)) {
     return unauthorized("Missing credentials", "Basic");
   }
   // The base64 payload and the "user:pass" shape inside it are both
@@ -72,7 +72,7 @@ export const basicAuth = (validate) => (handler) => async (request, ctx) => {
  */
 export const bearerAuth = (validate) => (handler) => async (request, ctx) => {
   const auth = request.headers.get("authorization");
-  if (!auth || !auth.startsWith("Bearer ")) {
+  if (!auth || !/^bearer /i.test(auth)) {
     return unauthorized("Missing token", "Bearer");
   }
   const token = auth.slice(7);

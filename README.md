@@ -45,6 +45,9 @@ LeServe works great with [`@johnhenry/servable`](https://github.com/johnhenry/se
 npm install @johnhenry/leserve
 ```
 
+Requires Node.js 26 or later. The package is ESM only and ships TypeScript
+declarations.
+
 > **Provenance:** previously published as unscoped `leserve@0.0.0`. Adopted
 > into the `@johnhenry` scope; version restarts at `0.0.0` there too (it
 > was already at 0.0.0 unscoped, so this isn't a downgrade -- just a new
@@ -88,12 +91,28 @@ Either argument order works:
 - `hostname`: Hostname (default: 'localhost')
 - `cert`: SSL certificate for HTTPS (optional)
 - `key`: SSL key for HTTPS (optional)
-- `signal`: An `AbortSignal`; aborting it calls `server.close()`
+- `signal`: An `AbortSignal`; aborting it calls `server.close()`. If it is already aborted, the server never listens and `onListen` is not called
 - `onListen({ path, port })`: Called once the server is listening
+- `handler`: Used when no handler argument is given
+
+##### Return value
+
+`serve()` returns `{ finished, [Symbol.asyncDispose]() }`. `finished` is a
+promise that resolves when the server closes and rejects if the server fails,
+for example when the port is already in use:
+
+```javascript
+const server = serve(handler, { port: 3000 });
+server.finished.catch((error) => console.error(error.code)); // "EADDRINUSE"
+```
+
+A rejection that nothing handles ends the process.
 
 ##### Handler Function
 
 The handler function receives a `Request` object (and an optional `context` object — `{ remoteAddress, raw, state }`, where `state` is a fresh `Map` per request) and should return a `Response` object or a Promise that resolves to a `Response` object.
+
+`request.signal` aborts if the client disconnects before the response is finished, so it can be passed to `fetch()` and other cancellable work.
 
 ##### Lifecycle hooks
 
@@ -126,7 +145,7 @@ serve(handler, { port: 3000 });
 
 ### Global Types
 
-`Request`, `Response`, `Headers`, `URL`, `URLSearchParams`, and (in modern Node.js) `WebSocket` are standard Node.js runtime globals (Node 18+) — they're available out of the box, and @johnhenry/leserve doesn't add or polyfill them.
+`Request`, `Response`, `Headers`, `URL`, `URLSearchParams`, and (in modern Node.js) `WebSocket` are standard Node.js runtime globals — they're available out of the box, and @johnhenry/leserve doesn't add or polyfill them.
 
 ## Usage: CLI
 
@@ -154,7 +173,13 @@ npx @johnhenry/leserve <path-to-file> [options]
 
 - `-p, --port <port>`: Specify the port number (default: 8000)
 - `-e, --export <name>`: Specify the export name to use (default: 'default')
-- `--echo`: Enable echo mode
+- `-c, --echo`: Enable echo mode
+- `-V, --verbose`: Log the listening port (and, in echo mode, each request). Without it a successful start prints nothing
+- `-h, --help`: Show usage
+- `--version`: Show the version
+
+`<path-to-file>` may be relative or absolute. Load failures, a missing export,
+invalid arguments and a busy port are reported on stderr with exit code 1.
 
 ### Default Behavior
 
@@ -228,16 +253,20 @@ import { json, text, form, buffer, respond, error, redirect } from "@johnhenry/l
 
 ### Request Parsing
 
+A request body can be read only once, so use one of these per request:
+
 ```js
-const handler = async (request) => {
-  const data = await json(request);              // parse JSON body
-  const body = await text(request, { limit: 1024 }); // with size limit
-  const formData = await form(request);          // parse FormData
-  const raw = await buffer(request);             // parse ArrayBuffer
-};
+await json(request);                    // parse JSON body
+await text(request, { limit: 1024 });   // text, with a size limit
+await form(request);                    // parse FormData
+await buffer(request);                  // ArrayBuffer
 ```
 
-The `limit` option (bytes) throws with `{ status: 413 }` when exceeded.
+`json()`, `text()` and `buffer()` accept a `limit` option in bytes and reject
+with `{ status: 413 }` when it is exceeded (`limit: 0` allows only an empty
+body). `form()` has no limit. Invalid JSON rejects with a `SyntaxError` carrying
+`status: 400`. `serve()` answers with the `status` of an error that escapes your
+handler.
 
 ### Response Helpers
 
@@ -254,7 +283,8 @@ redirect("/login")                  // → 302 redirect
 import { basicAuth, bearerAuth, apiKeyAuth } from "@johnhenry/leserve/auth";
 ```
 
-Each factory takes a validation function and returns a handler wrapper:
+Each factory takes a validation function and returns a handler wrapper. The
+`Basic` and `Bearer` scheme names are matched case-insensitively.
 
 ```js
 const requireAuth = bearerAuth(async (token) => token === process.env.SECRET);
@@ -330,7 +360,9 @@ assert.strictEqual(body.name, "Ada");
 
 Methods: `app.get()`, `app.head()`, `app.post()`, `app.put()`, `app.patch()`, `app.delete()`.
 
-Objects and strings are auto-serialized with the appropriate `content-type`.
+Plain objects are sent as JSON and strings as `text/plain`, unless you pass a
+`content-type`. `FormData`, `URLSearchParams`, `Blob`, `ArrayBuffer`, typed
+arrays and `ReadableStream` bodies are passed to `new Request()` unchanged.
 
 ## Exports
 
@@ -360,7 +392,8 @@ Objects and strings are auto-serialized with the appropriate `content-type`.
   `json()`/`text()`/`buffer()` stream and count bytes, aborting with
   `{ status: 413 }` as soon as the configured size is exceeded, rather than
   buffering the full body first and checking afterward (which would defeat
-  the point of a limit against a large payload).
+  the point of a limit against a large payload). A limit applies only when you
+  pass one, and `form()` does not take one.
 - **A single malformed request cannot crash the process.** Building the Web
   `Request` from a raw `IncomingMessage` (`lib/node-request.mjs`) is wrapped
   so a request-target Node's own HTTP parser lets through but `new URL()`
@@ -382,9 +415,10 @@ Objects and strings are auto-serialized with the appropriate `content-type`.
   you a correctly-parsed credential and a 401 on rejection, nothing more.
 - **`request.url` (and therefore `.host`/`.origin`) is built from the
   client-supplied `Host` header, unvalidated.** `toWebRequest()`
-  (`lib/node-request.mjs`) constructs the request's URL as `new URL(req.url,
-  \`http://${req.headers.host}\`)`, falling back to `"localhost"` only if
-  the header is absent entirely -- there is no allowlist otherwise. If a
+  (from `@johnhenry/webwire`) constructs the request's URL as `new URL(req.url,
+  \`${scheme}://${req.headers.host}\`)`, falling back to `"localhost"` only if
+  the header is absent entirely -- there is no allowlist otherwise, and an
+  absolute or `//host/path` request target overrides the header. If a
   handler reads `request.url`/`.host`/`.origin` to build absolute links,
   redirects, or a CORS decision, that value is attacker-controlled input
   unless a reverse proxy in front of `serve()` strips/overwrites the

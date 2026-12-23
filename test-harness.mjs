@@ -55,8 +55,18 @@ const buildOptions = (method, body, headers) => {
   if (typeof body === "string") {
     opts.body = body;
     opts.headers["content-type"] ??= "text/plain";
-  } else if (body instanceof FormData || body instanceof ArrayBuffer || body instanceof Uint8Array) {
+  } else if (
+    body instanceof FormData ||
+    body instanceof URLSearchParams ||
+    body instanceof Blob ||
+    body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(body)
+  ) {
+    // `new Request()` picks the content-type for these.
     opts.body = body;
+  } else if (body instanceof ReadableStream) {
+    opts.body = body;
+    opts.duplex = "half";
   } else {
     opts.body = JSON.stringify(body);
     opts.headers["content-type"] ??= "application/json";

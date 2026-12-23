@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches 1.0.0.
 
+## [Unreleased]
+
+Changes are in PR [#12](https://github.com/johnhenry/leserve/pull/12).
+
+### Added
+
+- TypeScript declarations for every export. `@types/ws` is now a dependency,
+  because the declarations expose `ws`'s `WebSocket`. This replaces the unshipped
+  and inaccurate `types/types.d.ts`.
+- CLI `-h/--help` and `--version`.
+- `buffer()` accepts `{ limit }`.
+
+### Changed
+
+- Requires `@johnhenry/webwire` `^0.1.0` (was `^0.0.0`).
+- The `finished` promise returned by `serve()` now rejects on a server error such
+  as a port in use, so it can be caught. Unhandled, it still ends the process.
+- Error responses written by `serve()` are sent as `text/plain` with `nosniff`.
+- `theres-waldo` is no longer a dependency; only the unpublished demo used it.
+
+### Fixed
+
+- A `statusText` is sent, `request.url` is `https:` on an HTTPS server, and a
+  HEAD request to a streaming body no longer hangs (via webwire 0.1.0).
+- `request.signal` aborts when the client disconnects.
+- An already-aborted `signal` option no longer starts the server.
+- `buffer()` honours `limit`, and `limit: 0` is no longer ignored.
+- Invalid JSON read with `json()` is a 400 instead of a 500.
+- `testHandler` no longer turns `URLSearchParams`, `Blob` or stream bodies into
+  JSON.
+- CLI: absolute handler paths work; load failures, missing exports, bad
+  arguments and listen errors are reported instead of exiting silently or
+  printing a stack trace for usage errors.
+- `basicAuth` and `bearerAuth` match the scheme name case-insensitively.
+
 ## [0.1.0] - 2026-09-28
 
 ### Changed
