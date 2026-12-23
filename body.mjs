@@ -5,7 +5,7 @@
  *   json(request, options?)  — parse JSON body
  *   text(request, options?)  — parse text body
  *   form(request)            — parse FormData body
- *   buffer(request)          — parse ArrayBuffer body
+ *   buffer(request, options?) — parse ArrayBuffer body
  *
  * Responses:
  *   respond(data, options?)  — JSON response
@@ -60,14 +60,21 @@ const readLimited = async (request, limit) => {
  * @param {Request} request
  * @param {Object} [options]
  * @param {number} [options.limit] - Max body size in bytes (413 if exceeded)
- * @returns {Promise<any>}
+ * @returns {Promise<any>} Rejects with a SyntaxError (`status: 400`) on
+ *   invalid JSON.
  */
 export const json = async (request, { limit } = {}) => {
-  if (limit) {
-    const buf = await readLimited(request, limit);
-    return JSON.parse(new TextDecoder().decode(buf));
+  try {
+    if (limit != null) {
+      const buf = await readLimited(request, limit);
+      return JSON.parse(new TextDecoder().decode(buf));
+    }
+    return await request.json();
+  } catch (err) {
+    // A malformed body is the client's fault: `serve()` answers 400.
+    if (err instanceof SyntaxError) err.status = 400;
+    throw err;
   }
-  return request.json();
 };
 
 /**
@@ -78,7 +85,7 @@ export const json = async (request, { limit } = {}) => {
  * @returns {Promise<string>}
  */
 export const text = async (request, { limit } = {}) => {
-  if (limit) {
+  if (limit != null) {
     const buf = await readLimited(request, limit);
     return new TextDecoder().decode(buf);
   }
@@ -95,9 +102,12 @@ export const form = (request) => request.formData();
 /**
  * Parse request body as ArrayBuffer.
  * @param {Request} request
+ * @param {Object} [options]
+ * @param {number} [options.limit] - Max body size in bytes (413 if exceeded)
  * @returns {Promise<ArrayBuffer>}
  */
-export const buffer = (request) => request.arrayBuffer();
+export const buffer = async (request, { limit } = {}) =>
+  limit != null ? readLimited(request, limit) : request.arrayBuffer();
 
 // ── Response helpers ────────────────────────────────────────────────
 

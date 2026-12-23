@@ -26,13 +26,15 @@ export const serve = (handlerOrOptions, maybeHandler) => {
   const server =
     cert && key ? https.createServer({ cert, key }) : http.createServer();
   server.on("request", async (req, res) => {
+    let request;
     try {
       // Converting the raw request can itself throw (e.g. a malformed
       // request-target that Node's HTTP parser lets through but isn't a
       // valid URL) — this must happen *inside* the try block. Previously
       // it ran before this try/catch, so a single malformed request threw
       // an uncaught exception that crashed the whole process.
-      const request = toWebRequest(req, { attachRaw: true });
+      // `res` makes `request.signal` abort when the client disconnects.
+      request = toWebRequest(req, { attachRaw: true, res });
 
       const context = {
         remoteAddress: req.socket?.remoteAddress,
@@ -48,6 +50,15 @@ export const serve = (handlerOrOptions, maybeHandler) => {
       // 101` (WebSocket upgrade) case by returning without touching `res`.
       await writeWebResponse(response, res);
     } catch (error) {
+      // The client went away and the handler gave up because of it: there
+      // is nobody to answer and nothing worth reporting.
+      if (
+        request?.signal.aborted &&
+        (error === request.signal.reason || error?.name === "AbortError")
+      ) {
+        res.destroy();
+        return;
+      }
       console.error("Error handling request:", error);
       // Prefer a tagged status from the error (e.g. the 400 thrown by
       // `toWebRequest()` for a malformed URL, or a 413 thrown by
@@ -59,6 +70,10 @@ export const serve = (handlerOrOptions, maybeHandler) => {
           : 500;
       if (!res.headersSent) {
         res.statusCode = status;
+        // The message can echo request input (e.g. a JSON syntax error),
+        // so don't leave the browser to guess the type.
+        res.setHeader("content-type", "text/plain; charset=utf-8");
+        res.setHeader("x-content-type-options", "nosniff");
         res.end(status === 500 ? "Internal Server Error" : error.message || "Error");
       } else {
         res.destroy(error);
@@ -66,29 +81,37 @@ export const serve = (handlerOrOptions, maybeHandler) => {
     }
   });
 
-  const _finished = new Promise((resolve) => {
-    server.on("close", resolve);
-  });
+  // Resolves when the server closes; rejects if it fails (e.g. the port is
+  // in use). A rejection nobody handles still ends the process.
+  let _finished;
 
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => {
+  if (options.signal?.aborted) {
+    // An "abort" listener would never fire, so don't listen at all.
+    _finished = Promise.resolve();
+  } else {
+    _finished = new Promise((resolve, reject) => {
+      server.on("close", resolve);
+      server.on("error", reject);
+    });
+
+    options.signal?.addEventListener("abort", () => {
       server.close();
     });
-  }
 
-  server.listen(port, hostname, () => {
-    if (typeof options.onListen === "function") {
-      // `port: 0` (an ephemeral port, requested by callers that want the
-      // OS to assign one) was being echoed straight back as `0` here --
-      // read the port the OS actually bound instead, same as any other
-      // real address.
-      const actualPort = server.address()?.port ?? port;
-      options.onListen({
-        path: `http${cert && key ? "s" : ""}://${hostname}:${actualPort}/`,
-        port: actualPort,
-      });
-    }
-  });
+    server.listen(port, hostname, () => {
+      if (typeof options.onListen === "function") {
+        // `port: 0` (an ephemeral port, requested by callers that want the
+        // OS to assign one) was being echoed straight back as `0` here --
+        // read the port the OS actually bound instead, same as any other
+        // real address.
+        const actualPort = server.address()?.port ?? port;
+        options.onListen({
+          path: `http${cert && key ? "s" : ""}://${hostname}:${actualPort}/`,
+          port: actualPort,
+        });
+      }
+    });
+  }
 
   return {
     get finished() {

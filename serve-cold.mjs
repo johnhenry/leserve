@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
-import { join } from "path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import serve from "./serve.mjs";
 
@@ -25,60 +27,92 @@ const options = {
     short: "c",
     default: false,
   },
+  help: {
+    type: "boolean",
+    short: "h",
+    default: false,
+  },
+  version: {
+    type: "boolean",
+    default: false,
+  },
 };
 
-const { values, positionals } = parseArgs({ options, allowPositionals: true });
+const usage = `Usage: leserve <path-to-file> [options]
+       leserve --echo [options]
 
-if (!values.echo && positionals.length !== 1) {
-  console.error("Usage: leserve <path-to-file> [options]");
+  -p, --port <port>    Port to listen on (default: 8000)
+  -e, --export <name>  Export to serve (default: "default")
+  -c, --echo           Respond with each request as JSON
+  -V, --verbose        Log what the server is doing
+  -h, --help           Show this help
+      --version        Show the version`;
+
+const fail = (message) => {
+  console.error(message);
   process.exit(1);
+};
+
+let parsed;
+try {
+  parsed = parseArgs({ options, allowPositionals: true });
+} catch (error) {
+  fail(`${error.message}\n${usage}`);
+}
+const { values, positionals } = parsed;
+
+if (values.help) {
+  console.log(usage);
+  process.exit(0);
 }
 
-const filePath = join(process.cwd(), positionals[0] || "");
-const port = parseInt(values.port, 10);
+if (values.version) {
+  const manifest = new URL("./package.json", import.meta.url);
+  console.log(JSON.parse(readFileSync(manifest, "utf8")).version);
+  process.exit(0);
+}
+
+if (!values.echo && positionals.length !== 1) {
+  fail(usage);
+}
+
+const filePath = resolve(positionals[0] || "");
+const port = Number(values.port);
+if (!/^\d+$/.test(values.port) || port > 65535) {
+  fail(`Invalid port: ${values.port}\n${usage}`);
+}
+
+const listen = (handler, onListen) => {
+  serve({ port, onListen }, handler).finished.catch((error) => {
+    fail(`Server error: ${error.message}`);
+  });
+};
 
 const caseServe = async () => {
   let module;
   try {
-    module = await import(filePath);
-  } catch {
-    module = {};
+    module = await import(pathToFileURL(filePath));
+  } catch (error) {
+    // Printed whole: a syntax error's location is in the stack.
+    console.error(`Could not load ${filePath}`);
+    console.error(error);
+    process.exit(1);
   }
   const handler = module[values.export];
 
   if (typeof handler === "function") {
-    serve(
-      {
-        port,
-        onListen({ port }) {
-          if (values.verbose) {
-            console.log(`Listening on port ${port}`);
-          }
-        },
-      },
-      handler
-    );
+    listen(handler, ({ port }) => {
+      if (values.verbose) {
+        console.log(`Listening on port ${port}`);
+      }
+    });
   } else {
-    if (values.verbose) {
-      console.error(
-        `Export '${values.export}' is not a function in ${filePath}`
-      );
-    }
-    process.exit(1);
-    return;
+    fail(`Export '${values.export}' is not a function in ${filePath}`);
   }
 };
 
 if (values.echo) {
-  serve(
-    {
-      port,
-      onListen({ port }) {
-        if (values.verbose) {
-          console.log(`Echoing on port ${port}`);
-        }
-      },
-    },
+  listen(
     async (request) => {
       const reqObject = {
         method: request.method,
@@ -97,6 +131,11 @@ if (values.echo) {
           "content-type": "application/json",
         }),
       });
+    },
+    ({ port }) => {
+      if (values.verbose) {
+        console.log(`Echoing on port ${port}`);
+      }
     }
   );
 } else {

@@ -17,13 +17,19 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
+import https from "node:https";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import genPort from "./gen-random-port.mjs";
 import serve, { onWebSocket } from "./serve.mjs";
 import { upgradeRawSocket, WEBSOCKET_UPGRADE_RESPONSE } from "./lib/websocket.mjs";
 import { setTrailers } from "./lib/trailers.mjs";
 import { toWebResponse } from "./lib/node-to-web.mjs";
-import { json, text, form, buffer } from "./body.mjs";
+import { json, text, form, buffer, respond } from "./body.mjs";
 import { basicAuth, bearerAuth, apiKeyAuth } from "./auth.mjs";
 import { compose } from "./compose.mjs";
 import { testHandler } from "./test-harness.mjs";
@@ -666,5 +672,313 @@ describe("node-to-web.mjs", async () => {
     } finally {
       await server[Symbol.asyncDispose]();
     }
+  });
+});
+
+/** Resolve with `promise`, or reject after `ms` so a hang fails the test. */
+const within = (promise, ms = 10000) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("timed out")), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
+
+describe("serve() over @johnhenry/webwire", async () => {
+  await test("a custom statusText is sent as the reason phrase", async () => {
+    const port = await genPort();
+    const server = await serveReady(
+      () => new Response("x", { status: 201, statusText: "Made It" }),
+      { port }
+    );
+    try {
+      const res = await fetch(`http://localhost:${port}/`);
+      assert.equal(res.statusText, "Made It");
+      await res.text();
+    } finally {
+      await server[Symbol.asyncDispose]();
+    }
+  });
+
+  await test("request.url uses https: on an HTTPS server", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "leserve-tls-"));
+    execFileSync("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=localhost",
+      "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"),
+    ], { stdio: "ignore" });
+    const key = readFileSync(join(dir, "key.pem"));
+    const cert = readFileSync(join(dir, "cert.pem"));
+    rmSync(dir, { recursive: true, force: true });
+    const port = await genPort();
+    const server = await serveReady((request) => new Response(request.url), { port, key, cert });
+    try {
+      const url = await new Promise((resolve, reject) => {
+        https.get(
+          `https://localhost:${port}/`,
+          { rejectUnauthorized: false, agent: false },
+          (res) => {
+            let data = "";
+            res.on("data", (chunk) => (data += chunk));
+            res.on("end", () => resolve(data));
+          }
+        ).on("error", reject);
+      });
+      assert.equal(url, `https://localhost:${port}/`);
+    } finally {
+      await server[Symbol.asyncDispose]();
+    }
+  });
+
+  await test("HEAD to an endless streaming body answers and cancels the body", async () => {
+    let cancelled;
+    const bodyCancelled = new Promise((resolve) => (cancelled = resolve));
+    const port = await genPort();
+    let timer;
+    const server = await serveReady(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              timer = setInterval(() => controller.enqueue(new Uint8Array([1])), 10);
+            },
+            cancel() {
+              clearInterval(timer);
+              cancelled();
+            },
+          })
+        ),
+      { port }
+    );
+    const controller = new AbortController();
+    try {
+      const res = await within(
+        fetch(`http://localhost:${port}/`, { method: "HEAD", signal: controller.signal })
+      );
+      assert.equal(res.status, 200);
+      await within(bodyCancelled);
+    } finally {
+      controller.abort();
+      clearInterval(timer);
+      await server[Symbol.asyncDispose]();
+    }
+  });
+
+  await test("request.signal aborts when the client disconnects", async () => {
+    let started;
+    const handlerStarted = new Promise((resolve) => (started = resolve));
+    let aborted;
+    const signalAborted = new Promise((resolve) => (aborted = resolve));
+    let release;
+    const port = await genPort();
+    const server = await serveReady(
+      (request) =>
+        new Promise((resolve) => {
+          release = () => resolve(new Response("late"));
+          request.signal.addEventListener("abort", () => {
+            aborted();
+            release();
+          });
+          started();
+        }),
+      { port }
+    );
+    const controller = new AbortController();
+    try {
+      const pending = fetch(`http://localhost:${port}/`, { signal: controller.signal });
+      pending.catch(() => {});
+      await handlerStarted;
+      controller.abort();
+      await within(signalAborted);
+    } finally {
+      release?.();
+      await server[Symbol.asyncDispose]();
+    }
+  });
+});
+
+describe("serve() lifecycle", async () => {
+  await test("an already-aborted signal means the server never listens", async () => {
+    const port = await genPort();
+    let listened = false;
+    const server = serve(() => new Response("ok"), {
+      port,
+      signal: AbortSignal.abort(),
+      onListen: () => (listened = true),
+    });
+    try {
+      await within(server.finished);
+      assert.equal(listened, false);
+      assert.ok(await isPortClosed(port));
+    } finally {
+      await server[Symbol.asyncDispose]();
+    }
+  });
+
+  await test("a listen error rejects `finished`", async () => {
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, "localhost", resolve));
+    try {
+      const server = serve(() => new Response("ok"), { port: blocker.address().port });
+      await assert.rejects(within(server.finished), { code: "EADDRINUSE" });
+    } finally {
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+  });
+});
+
+describe("body limits and bad input", async () => {
+  const post = (body) => new Request("http://localhost/", { method: "POST", body });
+
+  await test("buffer() honours `limit`", async () => {
+    await assert.rejects(buffer(post("x".repeat(100)), { limit: 10 }), { status: 413 });
+    assert.equal((await buffer(post("x".repeat(10)), { limit: 10 })).byteLength, 10);
+  });
+
+  await test("`limit: 0` rejects any non-empty body", async () => {
+    await assert.rejects(text(post("x"), { limit: 0 }), { status: 413 });
+    await assert.rejects(json(post("1"), { limit: 0 }), { status: 413 });
+    await assert.rejects(buffer(post("x"), { limit: 0 }), { status: 413 });
+    assert.equal(await text(post(""), { limit: 0 }), "");
+  });
+
+  await test("json() tags a syntax error with status 400, with and without `limit`", async () => {
+    await assert.rejects(json(post("{nope")), { name: "SyntaxError", status: 400 });
+    await assert.rejects(json(post("{nope"), { limit: 100 }), { name: "SyntaxError", status: 400 });
+  });
+
+  await test("invalid JSON reaches the client as a plain-text 400", async () => {
+    const port = await genPort();
+    const server = await serveReady(async (request) => respond(await json(request)), { port });
+    try {
+      const res = await fetch(`http://localhost:${port}/`, { method: "POST", body: "{nope" });
+      assert.equal(res.status, 400);
+      assert.match(res.headers.get("content-type"), /^text\/plain/);
+      await res.text();
+    } finally {
+      await server[Symbol.asyncDispose]();
+    }
+  });
+});
+
+describe("auth scheme and test harness bodies", async () => {
+  const ok = () => new Response("ok");
+
+  await test("Basic and Bearer scheme names match case-insensitively", async () => {
+    const basic = testHandler(basicAuth(async () => true)(ok));
+    const res = await basic.get("/", {
+      authorization: `basic ${Buffer.from("a:b").toString("base64")}`,
+    });
+    assert.equal(res.status, 200);
+    let received;
+    const bearer = testHandler(bearerAuth(async (token) => (received = token))(ok));
+    assert.equal((await bearer.get("/", { authorization: "BEARER Tok" })).status, 200);
+    assert.equal(received, "Tok");
+  });
+
+  await test("testHandler sends URLSearchParams, Blob and stream bodies unchanged", async () => {
+    const app = testHandler(async (request) =>
+      respond({ type: request.headers.get("content-type"), body: await request.text() })
+    );
+    const params = await (await app.post("/", new URLSearchParams({ a: "1" }))).json();
+    assert.equal(params.body, "a=1");
+    assert.match(params.type, /^application\/x-www-form-urlencoded/);
+    const blob = await (await app.put("/", new Blob(["hi"], { type: "text/csv" }))).json();
+    assert.deepEqual(blob, { type: "text/csv", body: "hi" });
+    const stream = await (await app.patch("/", new Blob(["s"]).stream())).json();
+    assert.equal(stream.body, "s");
+  });
+});
+
+describe("CLI", async () => {
+  const cli = fileURLToPath(new URL("./serve-cold.mjs", import.meta.url));
+  const run = (...args) =>
+    new Promise((resolve) => {
+      execFile(process.execPath, [cli, ...args], { timeout: 30000 }, (err, stdout, stderr) =>
+        resolve({ code: err ? err.code : 0, stdout, stderr })
+      );
+    });
+  const dir = mkdtempSync(join(tmpdir(), "leserve-cli-"));
+  const good = join(dir, "good.mjs");
+  writeFileSync(good, 'export default () => new Response("from an absolute path");\n');
+  writeFileSync(join(dir, "bad.mjs"), "export default (\n");
+
+  await test("serves a handler given by absolute path", async () => {
+    const port = await genPort();
+    const child = spawn(process.execPath, [cli, good, "-V", "-p", String(port)]);
+    try {
+      await within(
+        new Promise((resolve, reject) => {
+          child.stdout.once("data", resolve);
+          child.once("exit", (code) => reject(new Error(`exited ${code}`)));
+        })
+      );
+      const res = await fetch(`http://localhost:${port}/`);
+      assert.equal(await res.text(), "from an absolute path");
+    } finally {
+      child.kill();
+    }
+  });
+
+  await test("reports load failures and missing exports without -V", async () => {
+    const missing = await run(join(dir, "nope.mjs"));
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /nope\.mjs/);
+    const syntax = await run(join(dir, "bad.mjs"));
+    assert.equal(syntax.code, 1);
+    assert.match(syntax.stderr, /SyntaxError|Unexpected/);
+    const noExport = await run(good, "-e", "other");
+    assert.equal(noExport.code, 1);
+    assert.match(noExport.stderr, /'other' is not a function/);
+  });
+
+  await test("--help, --version and bad arguments print messages, not stack traces", async () => {
+    const help = await run("--help");
+    assert.equal(help.code, 0);
+    assert.match(help.stdout, /Usage: leserve/);
+    const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url)));
+    assert.equal((await run("--version")).stdout.trim(), version);
+    for (const args of [[good, "-p", "abc"], [good, "-p", "70000"], [good, "--nope"]]) {
+      const result = await run(...args);
+      assert.equal(result.code, 1, args.join(" "));
+      assert.match(result.stderr, /Usage: leserve/);
+      assert.doesNotMatch(result.stderr, /\n\s+at /);
+    }
+  });
+
+  await test("a busy port is reported in one line", async () => {
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, "localhost", resolve));
+    try {
+      const result = await run(good, "-p", String(blocker.address().port));
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /EADDRINUSE/);
+      assert.doesNotMatch(result.stderr, /\n\s+at /);
+    } finally {
+      await new Promise((resolve) => blocker.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("package contents", async () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url)));
+
+  await test("every export ships a type declaration next to it", () => {
+    for (const target of Object.values(pkg.exports)) {
+      const declaration = target.replace(/\.mjs$/, ".d.mts");
+      assert.ok(existsSync(new URL(declaration, import.meta.url)), declaration);
+      const relative = declaration.slice(2);
+      assert.ok(
+        pkg.files.includes(relative) || pkg.files.includes(`${relative.split("/")[0]}/`),
+        `${relative} is not in "files"`
+      );
+    }
+  });
+
+  await test("theres-waldo is not a runtime dependency", () => {
+    assert.equal(pkg.dependencies["theres-waldo"], undefined);
   });
 });
