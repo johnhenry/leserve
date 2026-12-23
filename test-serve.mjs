@@ -844,6 +844,37 @@ describe("body limits and bad input", async () => {
     assert.equal(await text(post(""), { limit: 0 }), "");
   });
 
+  // Firefox has no `Request.prototype.body`, so `request.body` is undefined
+  // there even when the request carries a body.
+  const postWithoutStream = (body) =>
+    Object.defineProperty(post(body), "body", { value: undefined });
+
+  await test("`limit` still reads a request that exposes no body stream", async () => {
+    assert.deepEqual(await json(postWithoutStream('{"a":1}'), { limit: 100 }), { a: 1 });
+    assert.equal(await text(postWithoutStream("hello"), { limit: 100 }), "hello");
+    assert.equal((await buffer(postWithoutStream("hello"), { limit: 5 })).byteLength, 5);
+    assert.equal(await text(postWithoutStream(""), { limit: 0 }), "");
+    // A request with no body at all is still an empty body.
+    assert.equal(await text(new Request("http://localhost/"), { limit: 10 }), "");
+  });
+
+  await test("`limit` still answers 413 for a request that exposes no body stream", async () => {
+    await assert.rejects(json(postWithoutStream('{"a":1}'), { limit: 3 }), { status: 413 });
+    await assert.rejects(text(postWithoutStream("x"), { limit: 0 }), { status: 413 });
+    await assert.rejects(buffer(postWithoutStream("x".repeat(100)), { limit: 10 }), { status: 413 });
+  });
+
+  await test("a declared Content-Length over `limit` is refused before a stream-less body is read", async () => {
+    const request = new Request("http://localhost/", {
+      method: "POST",
+      body: "x".repeat(100),
+      headers: { "content-length": "100" },
+    });
+    Object.defineProperty(request, "body", { value: undefined });
+    await assert.rejects(text(request, { limit: 10 }), { status: 413 });
+    assert.equal(request.bodyUsed, false, "the body must not be buffered");
+  });
+
   await test("json() tags a syntax error with status 400, with and without `limit`", async () => {
     await assert.rejects(json(post("{nope")), { name: "SyntaxError", status: 400 });
     await assert.rejects(json(post("{nope"), { limit: 100 }), { name: "SyntaxError", status: 400 });

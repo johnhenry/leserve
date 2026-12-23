@@ -15,6 +15,33 @@
 
 // ── Request body parsing ────────────────────────────────────────────
 
+const tooLarge = () =>
+  Object.assign(new Error("Payload too large"), { status: 413 });
+
+/**
+ * Read the body of a request that exposes no `body` stream, and check its
+ * size against `limit`.
+ *
+ * Without a stream the body cannot be counted as it arrives, so it is
+ * buffered whole by `request.arrayBuffer()` and measured afterwards. A
+ * declared `Content-Length` over the limit is refused before reading. A
+ * request that really has no body yields an empty buffer.
+ *
+ * @private
+ * @param {Request} request
+ * @param {number} limit
+ * @returns {Promise<ArrayBuffer>}
+ */
+const readUnstreamed = async (request, limit) => {
+  const declared = request.headers.get("content-length");
+  if (declared != null && /^\d+$/.test(declared) && Number(declared) > limit) {
+    throw tooLarge();
+  }
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > limit) throw tooLarge();
+  return buf;
+};
+
 /**
  * Read a request body as an ArrayBuffer, aborting as soon as more than
  * `limit` bytes have arrived instead of buffering the whole body first.
@@ -26,13 +53,17 @@
  * the running total, and cancels the reader the moment the limit is
  * exceeded so the rest of the body is never received or held in memory.
  *
+ * A request with no `body` stream is not necessarily empty: Firefox has no
+ * `Request.prototype.body`, so `request.body` is `undefined` there even when
+ * a body was sent. Those requests go through `readUnstreamed()`.
+ *
  * @private
  * @param {Request} request
  * @param {number} limit
  * @returns {Promise<ArrayBuffer>}
  */
 const readLimited = async (request, limit) => {
-  if (!request.body) return new ArrayBuffer(0);
+  if (!request.body) return readUnstreamed(request, limit);
   const reader = request.body.getReader();
   const chunks = [];
   let total = 0;
@@ -42,7 +73,7 @@ const readLimited = async (request, limit) => {
     total += value.byteLength;
     if (total > limit) {
       await reader.cancel().catch(() => {});
-      throw Object.assign(new Error("Payload too large"), { status: 413 });
+      throw tooLarge();
     }
     chunks.push(value);
   }
