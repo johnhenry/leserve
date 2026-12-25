@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches 1.0.0.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-25
 
 Changes are in PR [#12](https://github.com/johnhenry/leserve/pull/12).
 
@@ -21,7 +21,9 @@ Changes are in PR [#12](https://github.com/johnhenry/leserve/pull/12).
 
 - Requires `@johnhenry/webwire` `^0.1.0` (was `^0.0.0`).
 - The `finished` promise returned by `serve()` now rejects on a server error such
-  as a port in use, so it can be caught. Unhandled, it still ends the process.
+  as a port in use, so it can be caught. Unhandled, it still ends the process,
+  unless the caller has its own `error` listener on the server (as
+  `@johnhenry/servable`'s `onError` does).
 - Error responses written by `serve()` are sent as `text/plain` with `nosniff`.
 - `theres-waldo` is no longer a dependency; only the unpublished demo used it.
 
