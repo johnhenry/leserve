@@ -82,7 +82,8 @@ export const serve = (handlerOrOptions, maybeHandler) => {
   });
 
   // Resolves when the server closes; rejects if it fails (e.g. the port is
-  // in use). A rejection nobody handles still ends the process.
+  // in use). A rejection nobody handles still ends the process, unless the
+  // caller handles the server's "error" event itself.
   let _finished;
 
   if (options.signal?.aborted) {
@@ -91,7 +92,10 @@ export const serve = (handlerOrOptions, maybeHandler) => {
   } else {
     _finished = new Promise((resolve, reject) => {
       server.on("close", resolve);
-      server.on("error", reject);
+      server.on("error", (error) => {
+        if (server.listenerCount("error") > 1) _finished.catch(() => {});
+        reject(error);
+      });
     });
 
     options.signal?.addEventListener("abort", () => {
