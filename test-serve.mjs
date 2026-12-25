@@ -817,6 +817,32 @@ describe("serve() lifecycle", async () => {
     }
   });
 
+  await test("a listen error a caller handles on the server is not also an unhandled rejection", async () => {
+    // @johnhenry/servable's `onError` works this way: it finds the server
+    // `serve()` created and listens for its "error" event.
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, "localhost", resolve));
+    const unhandled = [];
+    const onUnhandled = (error) => unhandled.push(error);
+    process.on("unhandledRejection", onUnhandled);
+    const { createServer } = http;
+    let created;
+    http.createServer = (...args) => (created = createServer(...args));
+    try {
+      const server = serve(() => new Response("ok"), { port: blocker.address().port });
+      const error = await within(new Promise((resolve) => created.on("error", resolve)));
+      assert.equal(error.code, "EADDRINUSE");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepEqual(unhandled, []);
+      // Still there for a caller that does look at it.
+      await assert.rejects(within(server.finished), { code: "EADDRINUSE" });
+    } finally {
+      http.createServer = createServer;
+      process.off("unhandledRejection", onUnhandled);
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+  });
+
   await test("a listen error rejects `finished`", async () => {
     const blocker = net.createServer();
     await new Promise((resolve) => blocker.listen(0, "localhost", resolve));
