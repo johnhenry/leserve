@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches 1.0.0.
 
+## [Unreleased]
+
+### Fixed
+
+- A WebSocket connection that fails (an invalid frame, a message over the size
+  limit of `ws`) is closed without affecting the rest of the server. An `error`
+  listener on the socket is optional now; it is called as before. This applies to
+  `onWebSocket()` and `upgradeRawSocket()`, and to packages built on them.
+- An `onWebSocket()` handler that throws or rejects, or a request handler that
+  fails or returns something else than `WEBSOCKET_UPGRADE_RESPONSE` after
+  `upgradeRawSocket()`, gets its socket closed with code `1011` and the error
+  logged. Before, an HTTP response was written into the WebSocket, and the
+  rejection of an async `onWebSocket()` handler was not handled.
+- The error response for a response that cannot be sent no longer carries the
+  headers or the reason phrase of that response.
+
 ## [0.1.1] - 2026-12-25
 
 Changes are in PR [#12](https://github.com/johnhenry/leserve/pull/12).

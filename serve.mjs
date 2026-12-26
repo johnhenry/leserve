@@ -2,6 +2,7 @@ import http from "http";
 import https from "https";
 import { toWebRequest, writeWebResponse } from "@johnhenry/webwire";
 import { upgradeRawSocket, WEBSOCKET_UPGRADE_RESPONSE } from "./lib/websocket.mjs";
+import { upgraded } from "./lib/upgraded.mjs";
 
 export const serve = (handlerOrOptions, maybeHandler) => {
   let options = {};
@@ -44,6 +45,12 @@ export const serve = (handlerOrOptions, maybeHandler) => {
 
       const response = await handler(request, context);
 
+      if (upgraded.has(req) && response?.status !== 101) {
+        throw new TypeError(
+          "The request was upgraded to a WebSocket, so its handler must return WEBSOCKET_UPGRADE_RESPONSE"
+        );
+      }
+
       // status, headers (incl. multi-value like Set-Cookie), trailers, and
       // every body shape a handler might return -- see @johnhenry/webwire's
       // README for the full behavior. Also handles the `response.status ===
@@ -60,6 +67,12 @@ export const serve = (handlerOrOptions, maybeHandler) => {
         return;
       }
       console.error("Error handling request:", error);
+      if (upgraded.has(req)) {
+        // The socket speaks WebSocket now (or `ws` has answered already):
+        // an HTTP response would arrive as broken frames.
+        upgraded.get(req)?.close(1011);
+        return;
+      }
       // Prefer a tagged status from the error (e.g. the 400 thrown by
       // `toWebRequest()` for a malformed URL, or a 413 thrown by
       // `body.mjs`'s `json()`/`text()` for an oversized payload) so those
@@ -69,6 +82,11 @@ export const serve = (handlerOrOptions, maybeHandler) => {
           ? error.status
           : 500;
       if (!res.headersSent) {
+        // What the failed response had set must not end up on this one: a
+        // `content-length` that is not true, or a reason phrase that Node
+        // refuses, which would throw here, outside of any try block.
+        for (const name of res.getHeaderNames()) res.removeHeader(name);
+        res.statusMessage = undefined;
         res.statusCode = status;
         // The message can echo request input (e.g. a JSON syntax error),
         // so don't leave the browser to guess the type.
@@ -133,7 +151,9 @@ export const serve = (handlerOrOptions, maybeHandler) => {
  * Returns a middleware `(innerHandler) => composedHandler` that upgrades
  * WebSocket requests and delegates everything else to the inner handler.
  *
- * @param {(ws: import('ws').WebSocket, request: Request, context?: object) => void} wsHandler
+ * If `wsHandler` throws or rejects, its socket is closed with code 1011.
+ *
+ * @param {(ws: import('ws').WebSocket, request: Request, context?: object) => void | Promise<void>} wsHandler
  * @returns {(innerHandler: Function) => Function}
  *
  * @example
@@ -157,7 +177,14 @@ export const onWebSocket = (wsHandler) => {
         // wrapping the whole server -- can use the same primitive
         // (@johnhenry/servable's `upgradeWebSocket()` does exactly this).
         const ws = await upgradeRawSocket(raw);
-        wsHandler(ws, request, context);
+        // Not awaited: it may run for as long as the connection is open.
+        const running = wsHandler(ws, request, context);
+        if (typeof running?.then === "function") {
+          running.then(undefined, (error) => {
+            console.error("Error in WebSocket handler:", error);
+            ws.close(1011);
+          });
+        }
         return WEBSOCKET_UPGRADE_RESPONSE;
       }
       return innerHandler(request, context);

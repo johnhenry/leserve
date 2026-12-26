@@ -140,6 +140,8 @@ serve(handler, { port: 3000 });
 ```
 
 - `wsHandler(ws, request, context)` is called once per established connection with the [`ws`](https://www.npmjs.com/package/ws) `WebSocket` instance, the original upgrade `Request`, and the handler `context`.
+- A client that breaks the WebSocket protocol, or sends a message over the 100 MiB limit of `ws`, is disconnected, and only that client. You don't need an `error` listener for this; add one to `ws` if you want to know the reason.
+- If `wsHandler` throws or rejects, the error is logged and the socket is closed with code `1011`. An error thrown inside a listener of your own, such as the `message` listener above, is not caught.
 - Because it follows the same `(innerHandler) => handler` shape as other `serve()` middleware, it composes with `compose()`, `@johnhenry/leserve/auth`, and your own router just like anything else.
 
 ## API Reference
