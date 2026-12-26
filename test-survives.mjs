@@ -30,6 +30,39 @@ const inline = (after) => async (request) => {
   return after(request, ws);
 };
 
+const refuse = () => {
+  throw new Error("cannot be read");
+};
+/** Things an application can throw, and the answer to each. */
+const oddAnswers = {
+  array: [422, "a,b"],
+  number: [422, "7"],
+  object: [422, "[object Object]"],
+  symbol: [422, "Symbol(s)"],
+  empty: [422, "Error"],
+  noString: [500, "Internal Server Error"],
+  message: [500, "Internal Server Error"],
+  status: [500, "Internal Server Error"],
+  unreadable: [500, "Internal Server Error"],
+  revoked: [500, "Internal Server Error"],
+};
+const odd = {
+  array: () => ({ status: 422, message: ["a", "b"] }),
+  number: () => ({ status: 422, message: 7 }),
+  object: () => ({ status: 422, message: { field: "x" } }),
+  symbol: () => ({ status: 422, message: Symbol("s") }),
+  empty: () => ({ status: 422 }),
+  noString: () => ({ status: 422, message: Object.create(null) }),
+  message: () => ({ status: 422, get message() { return refuse(); } }),
+  status: () => ({ get status() { return refuse(); } }),
+  unreadable: () => ({ get status() { return refuse(); }, [Symbol.for("nodejs.util.inspect.custom")]: refuse }),
+  revoked: () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  },
+};
+
 /** The servers under test. `/other` always has a plain echo socket. */
 const apps = {
   echo: onWebSocket(echo),
@@ -68,6 +101,17 @@ const apps = {
   throwsNull: () => () => {
     throw null;
   },
+  // `?arr` and so on: what the handler throws, by name.
+  throwsOdd: () => (request) => {
+    throw odd[new URL(request.url).search.slice(1)]();
+  },
+  trailer: () => () => new Response(null, { headers: { trailer: "x-sum" } }),
+  rejectsOdd: onWebSocket(async () => {
+    throw odd.unreadable();
+  }),
+  inlineOdd: () => inline(() => {
+    throw odd.unreadable();
+  }),
   badReason: () => () => ({ status: 200, statusText: "a\nb", headers: [], body: "x" }),
   badHeader: () => () => ({ status: 200, headers: [["content-length", "2"], ["bad\nname", "x"]], body: "xx" }),
 };
@@ -248,7 +292,7 @@ if (process.argv[2] === "server") {
     await sleep(300);
   });
 
-  for (const app of ["throws", "rejects", "rejectsLater", "inlineThrows", "inlineResponse", "inlineNothing", "inlineTwice"]) {
+  for (const app of ["throws", "rejects", "rejectsLater", "inlineThrows", "inlineResponse", "inlineNothing", "inlineTwice", "rejectsOdd", "inlineOdd"]) {
     survives(`${app}: the socket is closed with 1011, and it is logged`, app, async (port, { stderr }) => {
       const ws = await connect(port, "/");
       const errors = [];
@@ -289,4 +333,21 @@ if (process.argv[2] === "server") {
       assert.equal(body, "Internal Server Error");
     });
   }
+
+  survives("whatever a handler throws gets an answer", "throwsOdd", async (port) => {
+    for (const [name, [status, body]] of Object.entries(oddAnswers)) {
+      const answer = await get(port, `/?${name}`);
+      assert.deepEqual([name, answer.status, answer.body], [name, status, body]);
+    }
+  });
+
+  survives("a `trailer` header on a response that has no trailers", "trailer", async (port) => {
+    for (const request of ["HEAD / HTTP/1.1\r\nHost: localhost", "GET / HTTP/1.0"]) {
+      const socket = await raw(port);
+      socket.write(`${request}\r\nConnection: close\r\n\r\n`);
+      await until(() => socket.received, "an answer");
+      assert.match(socket.received, /^HTTP\/1\.1 500 /);
+      socket.destroy();
+    }
+  });
 }

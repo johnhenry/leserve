@@ -4,6 +4,64 @@ import { toWebRequest, writeWebResponse } from "@johnhenry/webwire";
 import { upgradeRawSocket, WEBSOCKET_UPGRADE_RESPONSE } from "./lib/websocket.mjs";
 import { upgraded } from "./lib/upgraded.mjs";
 
+const logError = (what, error) => {
+  try {
+    console.error(what, error);
+  } catch {
+    console.error(what, "a value that cannot be shown");
+  }
+};
+
+/** Logs what a handler, or sending its response, failed with, and answers the client. */
+const answerError = (error, request, req, res) => {
+  // The client went away and the handler gave up because of it: there
+  // is nobody to answer and nothing worth reporting.
+  if (
+    request?.signal.aborted &&
+    (error === request.signal.reason || error?.name === "AbortError")
+  ) {
+    res.destroy();
+    return;
+  }
+  logError("Error handling request:", error);
+  if (upgraded.has(req)) {
+    // The socket speaks WebSocket now (or `ws` has answered already):
+    // an HTTP response would arrive as broken frames.
+    upgraded.get(req)?.close(1011);
+    return;
+  }
+  if (res.headersSent) {
+    res.destroy(error);
+    return;
+  }
+  // Prefer a tagged status from the error (e.g. the 400 thrown by
+  // `toWebRequest()` for a malformed URL, or a 413 thrown by
+  // `body.mjs`'s `json()`/`text()` for an oversized payload) so those
+  // don't get flattened into a generic 500.
+  let status = 500;
+  let text = "Internal Server Error";
+  try {
+    const tagged = error?.status;
+    if (Number.isInteger(tagged) && tagged >= 400 && tagged <= 599 && tagged !== 500) {
+      // Not always a string: validation errors often have a list here.
+      text = String(error.message || "Error");
+      status = tagged;
+    }
+  } catch {
+    // It cannot be read: a plain 500.
+  }
+  // What the failed response had set must not end up on this one: a
+  // `content-length` that is not true, or a reason phrase that Node refuses.
+  for (const name of res.getHeaderNames()) res.removeHeader(name);
+  res.statusMessage = undefined;
+  res.statusCode = status;
+  // The message can echo request input (e.g. a JSON syntax error),
+  // so don't leave the browser to guess the type.
+  res.setHeader("content-type", "text/plain; charset=utf-8");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.end(text);
+};
+
 export const serve = (handlerOrOptions, maybeHandler) => {
   let options = {};
   let handler;
@@ -57,44 +115,14 @@ export const serve = (handlerOrOptions, maybeHandler) => {
       // 101` (WebSocket upgrade) case by returning without touching `res`.
       await writeWebResponse(response, res);
     } catch (error) {
-      // The client went away and the handler gave up because of it: there
-      // is nobody to answer and nothing worth reporting.
-      if (
-        request?.signal.aborted &&
-        (error === request.signal.reason || error?.name === "AbortError")
-      ) {
-        res.destroy();
-        return;
-      }
-      console.error("Error handling request:", error);
-      if (upgraded.has(req)) {
-        // The socket speaks WebSocket now (or `ws` has answered already):
-        // an HTTP response would arrive as broken frames.
-        upgraded.get(req)?.close(1011);
-        return;
-      }
-      // Prefer a tagged status from the error (e.g. the 400 thrown by
-      // `toWebRequest()` for a malformed URL, or a 413 thrown by
-      // `body.mjs`'s `json()`/`text()` for an oversized payload) so those
-      // don't get flattened into a generic 500.
-      const status =
-        Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
-          ? error.status
-          : 500;
-      if (!res.headersSent) {
-        // What the failed response had set must not end up on this one: a
-        // `content-length` that is not true, or a reason phrase that Node
-        // refuses, which would throw here, outside of any try block.
-        for (const name of res.getHeaderNames()) res.removeHeader(name);
-        res.statusMessage = undefined;
-        res.statusCode = status;
-        // The message can echo request input (e.g. a JSON syntax error),
-        // so don't leave the browser to guess the type.
-        res.setHeader("content-type", "text/plain; charset=utf-8");
-        res.setHeader("x-content-type-options", "nosniff");
-        res.end(status === 500 ? "Internal Server Error" : error.message || "Error");
-      } else {
-        res.destroy(error);
+      // An application can throw anything, also a value that throws when it
+      // is read or logged. Nothing catches what is thrown from here on, and
+      // it would end the process.
+      try {
+        answerError(error, request, req, res);
+      } catch {
+        if (upgraded.has(req)) upgraded.get(req)?.terminate();
+        else res.destroy();
       }
     }
   });
@@ -181,7 +209,7 @@ export const onWebSocket = (wsHandler) => {
         const running = wsHandler(ws, request, context);
         if (typeof running?.then === "function") {
           running.then(undefined, (error) => {
-            console.error("Error in WebSocket handler:", error);
+            logError("Error in WebSocket handler:", error);
             ws.close(1011);
           });
         }

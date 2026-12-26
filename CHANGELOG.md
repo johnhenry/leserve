@@ -19,7 +19,12 @@ and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2
   logged. Before, an HTTP response was written into the WebSocket, and the
   rejection of an async `onWebSocket()` handler was not handled.
 - The error response for a response that cannot be sent no longer carries the
-  headers or the reason phrase of that response.
+  headers or the reason phrase of that response. Before, those could make it fail
+  too, and that was not caught: a response with a `trailer` header, which HEAD
+  and HTTP/1.0 cannot have, ended the process.
+- An error with a `status` whose `message` is not a string, such as the list of a
+  validation error, is answered with that status and the message as text. It ended
+  the process before. Any other value a handler throws gets a 500.
 
 ## [0.1.1] - 2026-12-25
 
