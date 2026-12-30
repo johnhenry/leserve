@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches 1.0.0.
 
+## [0.1.3] - 2026-12-30
+
+### Changed
+
+- Requires `@johnhenry/webwire` `^0.1.2` (was `^0.1.0`), for the two fixes below.
+
+### Fixed
+
+- A response with a `trailer` header that cannot have trailers is sent without
+  that header ([#20](https://github.com/johnhenry/leserve/issues/20)). Before,
+  `HEAD`, 204 and 304 got a 500, and with a `content-length` or an HTTP/1.0
+  client a `GET` could stay without an answer.
+- A streamed response that Node refuses to send, for example because of an
+  invalid reason phrase, gets a 500. Before, the client waited forever.
+
 ## [0.1.2] - 2026-12-30
 
 Changes are in commits `0207ff9` and `a245b52`.

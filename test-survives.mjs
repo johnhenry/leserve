@@ -346,7 +346,8 @@ if (process.argv[2] === "server") {
       const socket = await raw(port);
       socket.write(`${request}\r\nConnection: close\r\n\r\n`);
       await until(() => socket.received, "an answer");
-      assert.match(socket.received, /^HTTP\/1\.1 500 /);
+      assert.match(socket.received, /^HTTP\/1\.1 200 /);
+      assert.doesNotMatch(socket.received, /^trailer:/im);
       socket.destroy();
     }
   });
