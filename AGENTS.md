@@ -4,7 +4,7 @@
 one API, `serve()`: a plain `(Request) => Response` handler with opt-in
 WebSocket upgrades, no routing/middleware/event framework attached. Single
 package, Node >= 26, `node --test --test-concurrency=1` (`npm test`, runs
-`test-serve.mjs`), ships source directly -- no build step. Concurrency is
+`test-serve.mjs` and `test-survives.mjs`), ships source directly -- no build step. Concurrency is
 pinned to 1 deliberately (each test binds a real port); don't drop that flag
 to "speed up" a local run.
 
@@ -12,8 +12,8 @@ to "speed up" a local run.
 
 ## The verification loop (before every push)
 
-1. `npm test` -- `node --test --test-concurrency=1 test-serve.mjs`. No test
-   here is allowed to SKIP.
+1. `npm test` -- `node --test --test-concurrency=1 test-serve.mjs
+   test-survives.mjs`. No test here is allowed to SKIP.
 2. `npm pack --dry-run` -- read the file list, not just the exit code;
    `files` is `serve.mjs`, `gen-random-port.mjs`, `serve-cold.mjs`,
    `body.mjs`, `compose.mjs`, `test-harness.mjs`, `auth.mjs`, `lib/`,
